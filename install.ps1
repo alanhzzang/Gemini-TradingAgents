@@ -61,6 +61,7 @@ Step "[3/6] .tools\vibe: Vibe-Trading 0.1.19 (a few minutes)"
 $vibePy = New-Venv ".tools\vibe"
 Invoke-Cmd $vibePy @("-m", "pip", "install", "--upgrade", "pip")
 Invoke-Cmd $vibePy @("-m", "pip", "install", "vibe-trading-ai==0.1.19")
+Invoke-Cmd $vibePy @("tools\patch_vibe.py")
 
 Step "[4/6] .tools\aihf: ai-hedge-fund 2.7.2 (optional)"
 if ($WithHedgeFund) {

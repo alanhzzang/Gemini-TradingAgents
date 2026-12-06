@@ -21,6 +21,7 @@ step "[3/6] .tools/vibe: Vibe-Trading 0.1.19"
 [ -x .tools/vibe/bin/python ] || "$PY" -m venv .tools/vibe
 .tools/vibe/bin/python -m pip install --upgrade pip
 .tools/vibe/bin/python -m pip install vibe-trading-ai==0.1.19
+.tools/vibe/bin/python tools/patch_vibe.py
 
 step "[4/6] .tools/aihf: ai-hedge-fund 2.7.2 (optional)"
 if [ "$1" = "--with-hedge-fund" ]; then
