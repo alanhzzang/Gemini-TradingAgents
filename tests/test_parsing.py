@@ -49,3 +49,21 @@ def test_cli_out_flag_before_a_command(tmp_path, capsys):
     from gemini_tradingagents import cli
     assert cli.main(["--out", str(tmp_path), "score"]) == 0
     assert "No GO calls" in capsys.readouterr().out
+
+
+def test_vibe_tools_run_inside_vibe_home_workspace(tmp_path, monkeypatch):
+    home = tmp_path / ".vibe-home"
+    monkeypatch.setenv("VIBE_TRADING_HOME", str(home))
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    cwds = []
+
+    def fake_run(name, cmd, env, dry_run, cwd=None, tool=None):
+        cwds.append((tool, cwd))
+        return {"stage": name, "status": "ok", "command": "x", "output": "", "stderr": ""}
+
+    monkeypatch.setattr(stages, "_run", fake_run)
+    stages.vibe_trading("AAPL")
+    stages.committee("AAPL")
+    expected = str(home / "workspace")
+    assert cwds == [("vibe", expected), ("committee", expected)]
+    assert (home / "workspace").is_dir()

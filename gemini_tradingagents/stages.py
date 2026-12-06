@@ -81,6 +81,13 @@ def vibe_home():
     return Path(os.environ.get("VIBE_TRADING_HOME", ROOT / ".vibe-home"))
 
 
+def vibe_workspace():
+    """Git-ignored working directory for Vibe-Trading agents so scratch CSVs and fa_* folders never pollute the repo."""
+    work = vibe_home() / "workspace"
+    work.mkdir(parents=True, exist_ok=True)
+    return str(work)
+
+
 TRACE_READER = (
     "import json,sys\n"
     "from src.agent.trace import TraceWriter\n"
@@ -169,7 +176,8 @@ def vibe_trading(sym, dry_run=False, deep=False, plan="(no plan: test a 20/50 SM
     def attempt(spec):
         import time
         since = time.time() - 1
-        r = _run("Vibe-Trading", cmd, {**spec.env, "VIBE_TRADING_HOME": str(vibe_home())}, dry_run, tool="vibe")
+        r = _run("Vibe-Trading", cmd, {**spec.env, "VIBE_TRADING_HOME": str(vibe_home())}, dry_run,
+                 cwd=None if dry_run else vibe_workspace(), tool="vibe")
         if not dry_run:
             _vibe_failure(r)
             r["output"] = (_vibe_answer(r["output"], since) or r["output"])[-KEEP:]
@@ -188,7 +196,8 @@ def committee(sym, dry_run=False):
         import time
         since = time.time() - 1
         # bundled presets pin no model, so LANGCHAIN_MODEL_NAME decides what every committee agent runs on
-        r = _run(label, cmd, {**spec.env, "VIBE_TRADING_HOME": str(vibe_home())}, dry_run, tool="committee")
+        r = _run(label, cmd, {**spec.env, "VIBE_TRADING_HOME": str(vibe_home())}, dry_run,
+                 cwd=None if dry_run else vibe_workspace(), tool="committee")
         if dry_run:
             return r
         runs = sorted((vibe_home() / "swarm" / "runs").glob("*/run.json"), key=lambda p: p.stat().st_mtime)
