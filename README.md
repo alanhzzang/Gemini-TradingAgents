@@ -85,6 +85,16 @@ gemini-tradingagents AAPL --paper --send        # send it to Alpaca PAPER (paper
 gemini-tradingagents audit strategy.py --report backtest.txt   # Neon lists bugs, Carbon confirms each one
 ```
 
+While it runs, each step prints a line on the terminal when it starts and finishes, with the time taken, plus a "still running" note every minute for long steps and a line when a tool switches provider:
+
+```
+[00:03] start  Vibe-Trading (minimax:MiniMax-M4)
+[01:03] ...    Vibe-Trading still running (1m00s)
+[02:41] done   Vibe-Trading: ok (2m38s)
+```
+
+These lines go to stderr, so the summary and report are unchanged. `GD_PROGRESS=0` hides them; `GD_PROGRESS_HEARTBEAT` sets the note interval in seconds.
+
 Every run also saves the data pack (`reports/<TICKER>-<time>-datapack.json` and `.md`): Python price metrics from Yahoo Finance with their as-of date, plus Vibe-Trading's prices, fundamentals, news and backtest with sources. The committee, Neon and the judge all work from it.
 
 The report has the final verdict, the hard-rule checks, the judge's reasons and the conflicts it found between the three systems, the position size computed in Python, the target position with Target 1 (1R) and Target 2 (the judge's target, or 2.5R if it gave none), every tool's command and output, and the cost of the direct Gemini calls.

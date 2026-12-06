@@ -284,9 +284,19 @@ def reset_run():
         _spent.clear()
 
 
+def _progress():
+    """The progress module, or None when this file is loaded on its own (tools/patch_aihf_models.py)."""
+    try:
+        from . import progress
+        return progress
+    except ImportError:
+        return None
+
+
 def run_with_fallback(tool, label, attempt, dry_run=False):
     """Try each entry of the tool's list. attempt(spec) returns a stage dict. Moves on only when a provider is used
     up, has no key, or is not set up for this tool; any other failure is the answer."""
+    show = None if dry_run else _progress()
     tried, result = [], None
     entries = chain(tool)
     if dry_run:  # preview the entry a real run would pick, or the first one when none is usable yet
@@ -295,12 +305,21 @@ def run_with_fallback(tool, label, attempt, dry_run=False):
         name = f"{entry.profile}:{entry.model}"
         if spent(entry.profile):
             tried.append(f"{name} skipped (used up earlier in this run)")
+            if show:
+                show.say(f"skip   {label} on {name}: used up earlier in this run")
             continue
         why = usable(tool, entry)
         if why and not dry_run:
             tried.append(f"{name} skipped ({why})")
+            if show:
+                show.say(f"skip   {label} on {name}: {why}")
             continue
-        result = attempt(spec(tool, entry))
+        if show:
+            with show.step(label, name) as shown:
+                result = attempt(spec(tool, entry))
+                shown["status"] = result.get("status", "")
+        else:
+            result = attempt(spec(tool, entry))
         result["model"] = entry.label
         status = str(result.get("status", ""))
         why = "" if status.startswith(("ok", "dry")) else (result.get("stderr") or "").strip().splitlines()[:1]
@@ -309,6 +328,8 @@ def run_with_fallback(tool, label, attempt, dry_run=False):
             continue
         if used_up(result):
             mark_spent(entry.profile)
+            if show:
+                show.say(f"switch {label}: {entry.profile} looks used up (quota, billing or key); trying the next provider")
             continue
         break
     if result is None:

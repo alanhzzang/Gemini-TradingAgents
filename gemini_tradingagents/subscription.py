@@ -7,7 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from xml.etree.ElementTree import ParseError
 
-from . import antigravity, backtest, brain, data, desk, judge, laws, rules, stages
+from . import antigravity, backtest, brain, data, desk, judge, laws, progress, rules, stages
 
 STRING = {"type": "STRING"}
 ANALYSIS = {"type": "OBJECT", "properties": {"analysis": STRING}, "required": ["analysis"]}
@@ -211,16 +211,21 @@ def run(symbol, out_dir, stamp, capital=10_000, dry_run=False, only=None, *, fas
         bars, metrics, metrics_txt = [], {}, "Dry run: no market data fetched."
     else:
         days = (730 if data.is_crypto(symbol) else 504) if deep else (252 if fast else 400)
-        try:
-            bars = data.daily_bars(symbol, days=days)
-        except (IndexError, KeyError, TypeError) as e:
-            raise antigravity.AntigravityError(f"The market data source returned no daily bars for {symbol}.") from e
+        with progress.step("Price history", f"{symbol}, {days} days"):
+            try:
+                bars = data.daily_bars(symbol, days=days)
+            except (IndexError, KeyError, TypeError) as e:
+                raise antigravity.AntigravityError(f"The market data source returned no daily bars for {symbol}.") from e
         if not bars or any(not all(math.isfinite(price) and price > 0 for price in bar[1:5]) for bar in bars):
             raise antigravity.AntigravityError(f"No usable daily price history for {symbol}.")
         metrics = data.metrics(bars)
         metrics_txt = data.fmt_metrics(metrics)
 
-    snapshot = _snapshot(symbol, dry_run=dry_run, include_investor="aihf" in todo)
+    if dry_run:
+        snapshot = _snapshot(symbol, dry_run=dry_run, include_investor="aihf" in todo)
+    else:
+        with progress.step("News, fundamentals and filings", symbol):
+            snapshot = _snapshot(symbol, dry_run=dry_run, include_investor="aihf" in todo)
     evidence = f"ASSET {symbol}\n{metrics_txt}\n{json.dumps(snapshot, ensure_ascii=False)}"
     research_stages = [{"stage": "Market evidence", "model": "Python", "command": "",
                         "status": "dry run" if dry_run else "collected", "output": evidence}]
@@ -242,9 +247,11 @@ def run(symbol, out_dir, stamp, capital=10_000, dry_run=False, only=None, *, fas
                 bt = {"status": "dry run"}
             else:
                 limits = laws.mandate()
-                bt = backtest.compare(bars, limits["fee_bps"], names=[s["name"] for s in plan["strategies"]],
-                                      slippage_atr=limits["slippage_atr"], windows=2 if fast else (5 if deep else 3),
-                                      annualization=365 if data.is_crypto_bars(bars) else 252)
+                with progress.step("Python backtest", ", ".join(s["name"] for s in plan["strategies"])) as shown:
+                    bt = backtest.compare(bars, limits["fee_bps"], names=[s["name"] for s in plan["strategies"]],
+                                          slippage_atr=limits["slippage_atr"], windows=2 if fast else (5 if deep else 3),
+                                          annualization=365 if data.is_crypto_bars(bars) else 252)
+                    shown["status"] = bt["status"]
         bt_stage = {"stage": "Python backtest", "status": bt["status"], "model": "Python", "command": "",
                     "output": json.dumps(bt, indent=1), "results": bt}
         if "vibe" in todo:
@@ -256,6 +263,7 @@ def run(symbol, out_dir, stamp, capital=10_000, dry_run=False, only=None, *, fas
     if use_tool_committee and "committee" in todo and not dry_run:
         tool_committee = next((s for s in tool_stages if "ommittee" in s["stage"]), None)
         if not (tool_committee and tool_committee.get("status") == "ok" and tool_committee.get("output")):
+            progress.say("fallback Independent committee: Vibe-Trading committee failed; using Antigravity committee")
             research_stages.extend(_committee(agent, evidence, fast))
 
     if "aihf" in todo:

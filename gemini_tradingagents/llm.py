@@ -89,17 +89,10 @@ class Gemini:
             headers={"Content-Type": "application/json", "x-goog-api-key": self.api_key},
         )
         t0 = time.time()
-        for attempt in range(4):
-            try:
-                with urllib.request.urlopen(req, timeout=300) as r:
-                    data = json.loads(r.read())
-                break
-            except urllib.error.HTTPError as e:
-                msg = e.read().decode(errors="ignore")[:400]
-                if e.code in (429, 500, 503) and attempt < 3:
-                    time.sleep(2 ** attempt * 3)
-                    continue
-                raise GeminiError(billing_hint(model, msg) or f"Gemini API error {e.code} for {model} ({role}): {msg[:200]}")
+        from . import progress
+        with progress.step(f"Gemini {role}", model) as shown:
+            data = self._post(req, model, role)
+            shown["status"] = "ok"
         cand = (data.get("candidates") or [{}])[0]
         text = "".join(p.get("text", "") for p in cand.get("content", {}).get("parts", []))
         um = data.get("usageMetadata", {})
@@ -108,6 +101,19 @@ class Gemini:
             CACHE_DIR.mkdir(exist_ok=True)
             cpath.write_text(json.dumps({"model": model, "text": text}), encoding="utf-8")
         return text
+
+    @staticmethod
+    def _post(req, model, role):
+        for attempt in range(4):
+            try:
+                with urllib.request.urlopen(req, timeout=300) as r:
+                    return json.loads(r.read())
+            except urllib.error.HTTPError as e:
+                msg = e.read().decode(errors="ignore")[:400]
+                if e.code in (429, 500, 503) and attempt < 3:
+                    time.sleep(2 ** attempt * 3)
+                    continue
+                raise GeminiError(billing_hint(model, msg) or f"Gemini API error {e.code} for {model} ({role}): {msg[:200]}")
 
 
 def parse_json(text):

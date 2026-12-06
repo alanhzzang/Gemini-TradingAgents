@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 
 from pathlib import Path
 
-from . import brain, data, laws, rules, stages
+from . import brain, data, laws, progress, rules, stages
 from .judge import SCHEMA as JUDGE_SCHEMA, judge
 from .roles import model_for
 
@@ -108,7 +108,8 @@ def run(llm, sym, out_dir, capital=10_000, dry_run=False, only=None, deep=False,
     sym = sym.upper()
     stages.providers.reset_run()  # every report starts with all providers available
     stamp = datetime.now().strftime("%Y%m%d-%H%M")
-    m = data.metrics(data.daily_bars(sym))
+    with progress.step("Market data", sym):
+        m = data.metrics(data.daily_bars(sym))
     mtxt = data.fmt_metrics(m)
     todo = only or ["brain", "vibe", "committee"] + (["aihf"] if stages.has_aihf_data() else [])
     st = []
@@ -138,7 +139,9 @@ def run(llm, sym, out_dir, capital=10_000, dry_run=False, only=None, deep=False,
         st.append(stages.ai_hedge_fund(sym, out_dir, dry_run))
     mand = rules.mandate()
     try:
-        verdict, engine = judge(llm, sym, mtxt, st, mand, dry_run)
+        with progress.step("Judge", model_for("judge")) as shown:
+            verdict, engine = judge(llm, sym, mtxt, st, mand, dry_run)
+            shown["status"] = verdict.get("verdict", "done")
     except Exception as e:
         verdict, engine = {"verdict": "NO-GO", "decision": "no trade", "reasons": [f"judge failed: {str(e)[:300]}"]}, "failed"
     return _finalize(sym, out_dir, capital, m, mtxt, plan, ptxt, st, vibe.get("output", ""), verdict, engine)

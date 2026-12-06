@@ -152,6 +152,11 @@ def main(argv=None):
             from .paper import paper
             return paper(args.symbol, out, send=args.send)
         from .desk import report_md, run
+        from . import progress
+        progress.reset()
+        if not args.dry_run:
+            mode = "Antigravity" + (f" + tools {args.with_tools}" if args.with_tools else "") if args.antigravity else "API"
+            progress.say(f"Researching {args.symbol.upper()} ({mode} workflow); progress below, set GD_PROGRESS=0 to hide")
         if args.antigravity:
             from .antigravity import AntigravityError
             from .subscription import run as run_antigravity
@@ -178,6 +183,8 @@ def main(argv=None):
             r = run(llm, args.symbol, out, args.capital, args.dry_run, args.only.split(",") if args.only else None, deep=args.deep, fast=args.fast)
             stamp = datetime.now().strftime("%Y%m%d-%H%M") + ("-dryrun" if args.dry_run else "")
             usage = llm.usage.table()
+        if not args.dry_run:
+            progress.say("All steps finished; writing the report")
         path = out / f"{r['symbol']}-{stamp}.md"
         path.write_text(report_md(r, usage), encoding="utf-8")
         if not (args.antigravity and args.dry_run):

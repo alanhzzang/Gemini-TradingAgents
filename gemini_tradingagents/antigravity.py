@@ -6,6 +6,8 @@ import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 
+from . import progress
+
 TIMEOUT = 300
 EXCLUDED_ENV = {
     "AGY_ADC_AUTH", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CLOUD_PROJECT", "GOOGLE_GENAI_USE_VERTEXAI",
@@ -80,6 +82,14 @@ class Antigravity:
                     if key.upper() not in EXCLUDED_ENV and not key.upper().endswith("_API_KEY")}
 
     def task(self, stage, role, prompt, schema, preview):
+        if self.dry_run:
+            return self._task(stage, role, prompt, schema, preview)
+        with progress.step(stage, model_for(role) or "agy default") as shown:
+            result = self._task(stage, role, prompt, schema, preview)
+            shown["status"] = "ok"
+            return result
+
+    def _task(self, stage, role, prompt, schema, preview):
         model = model_for(role)
         details = {"stage": stage, "model": model or "agy default", "command": "agy -p", "status": "dry run",
                    "output": "", "stderr": ""}
