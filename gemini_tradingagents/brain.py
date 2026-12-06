@@ -57,9 +57,9 @@ def think(llm, sym, snapshot, dry_run=False):
     ta = stages.trading_agents_raw(q, dry_run)
     plan = _json_tail(ta.get("output", "")) if ta["status"] == "ok" else None
     if plan:
-        plan["source"] = "TradingAgents on " + model_for("strategist")
+        plan["source"] = "TradingAgents on " + (ta.get("model") or model_for("strategist"))
         return plan, ta
-    stage = {**ta, "stage": "Neon brain (TradingAgents not available)" if ta["status"] in ("not available", "not installed") else ta["stage"]}
+    stage = {**ta, "stage": "Neon brain (TradingAgents not available)" if ta["status"] in ("not available", "not installed", "no provider") else ta["stage"]}
     try:
         text = llm.ask("brain", model_for("strategist"), "You are the lead analyst of a trading desk.", q, schema=PLAN_SCHEMA)
         plan = parse_json(text)

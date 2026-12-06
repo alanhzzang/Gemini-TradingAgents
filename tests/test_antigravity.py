@@ -273,7 +273,7 @@ def test_with_tools_adds_api_tool_output_for_the_judge(monkeypatch, tmp_path, se
 
 @pytest.mark.parametrize(("argv", "message"), [
     (["--with-tools", "vibe,unknown"], "one or more of vibe, committee, ta"),
-    (["--with-tools", "ta"], "needs GEMINI_API_KEY"),
+    (["--with-tools", "ta"], "no provider with a key"),
 ])
 def test_with_tools_validation(monkeypatch, tmp_path, setup, capsys, argv, message):
     monkeypatch.delenv("GEMINI_API_KEY")

@@ -106,6 +106,7 @@ def argon_debate(llm, sym, plan_txt, pack, dry_run=False):
 
 def run(llm, sym, out_dir, capital=10_000, dry_run=False, only=None, deep=False, fast=False):
     sym = sym.upper()
+    stages.providers.reset_run()  # every report starts with all providers available
     stamp = datetime.now().strftime("%Y%m%d-%H%M")
     m = data.metrics(data.daily_bars(sym))
     mtxt = data.fmt_metrics(m)
@@ -261,7 +262,7 @@ def tool_cost_table(stages_):
         u = s.get("usage")
         if not u:
             continue
-        pin, pout = PRICES.get(s.get("model", ""), (0, 0))
-        usd = u["input_tokens"] / 1e6 * pin + u["output_tokens"] / 1e6 * pout
-        rows.append(f"| {s['stage']} | {s.get('model', '')} | {u.get('calls', '')} | {u['input_tokens']:,} | {u.get('cache_read_tokens', 0):,} | {u['output_tokens']:,} | {usd:.3f} |")
+        pin, pout = PRICES.get(s.get("model", ""), (None, None))
+        usd = "n/a" if pin is None else f"{u['input_tokens'] / 1e6 * pin + u['output_tokens'] / 1e6 * pout:.3f}"
+        rows.append(f"| {s['stage']} | {s.get('model', '')} | {u.get('calls', '')} | {u['input_tokens']:,} | {u.get('cache_read_tokens', 0):,} | {u['output_tokens']:,} | {usd} |")
     return "\n".join(rows) if len(rows) > 2 else "(no tool usage reported)"

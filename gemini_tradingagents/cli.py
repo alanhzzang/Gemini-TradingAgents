@@ -47,7 +47,7 @@ def _ver(cmd):
         raw = p.stdout or p.stderr
         txt = raw.decode("utf-16-le" if b"\x00" in raw else "utf-8", errors="replace").strip()  # wsl.exe may answer in UTF-16
         return txt.splitlines()[0][:90] if txt else f"exit {p.returncode}"
-    except (FileNotFoundError, subprocess.TimeoutExpired, IndexError) as e:
+    except (OSError, subprocess.TimeoutExpired, IndexError) as e:  # OSError: missing or not executable
         return f"missing ({type(e).__name__})"
 
 
@@ -69,20 +69,28 @@ def doctor():
     print("Keys (set or not, values never printed):")
     for k in ["GEMINI_API_KEY", "FINANCIAL_DATASETS_API_KEY", "X402_WALLET_PRIVATE_KEY", "TAURIC_API_KEY", "ALPACA_KEY", "ALPACA_SECRET", "SEC_USER_AGENT"]:
         print(f"  {k:28s} {'set' if os.environ.get(k) else '-'}")
+    from . import providers
+    for line in providers.describe():
+        print(line)
 
 
 def _api_tools(ap, value, dry_run):
-    """Validate --with-tools: known names, a Gemini API key, and the tools actually installed."""
+    """Validate --with-tools: known names, a usable provider for each tool, and the tools actually installed."""
     if not value:
         return set()
-    from .stages import _key, tool_exe
+    from . import providers
+    from .stages import tool_exe
     tools = {part.strip() for part in value.split(",") if part.strip()}
     if not tools or not tools <= {"vibe", "committee", "ta"}:
         ap.error("--with-tools requires one or more of vibe, committee, ta")
     if dry_run:
         return tools
-    if not _key():
-        ap.error("--with-tools needs GEMINI_API_KEY (or GOOGLE_API_KEY) in .env: these tools call the Gemini API")
+    for tool in sorted(tools):
+        entries = providers.chain(tool)
+        if not any(not providers.usable(tool, e) for e in entries):
+            tried = ", ".join(f"{e.profile}:{e.model} ({providers.usable(tool, e)})" for e in entries)
+            ap.error(f"--with-tools {tool}: no provider with a key ({tried}). Set GEMINI_API_KEY, or GD_PROVIDER_* "
+                     f"and GD_LLM_{tool.upper()} in .env")
     missing = []
     if tools & {"vibe", "committee"} and not shutil.which(tool_exe("vibe", "vibe-trading")):
         missing.append("Vibe-Trading (.tools/vibe)")
@@ -104,7 +112,7 @@ def main(argv=None):
     ap.add_argument("--antigravity", action="store_true", help="research a symbol with the local Google login in agy")
     ap.add_argument("--out", default="reports")
     cmds = {"audit", "doctor", "models", "score"}
-    takes_value = {"--out", "--only", "--capital", "--report", "--with-tools"}
+    takes_value = {"--out", "--only", "--capital", "--report", "--with-tools", "--llm"}
     first = next((a for i, a in enumerate(argv) if not a.startswith("-") and (i == 0 or argv[i - 1] not in takes_value)), None)
     if first and first not in cmds:
         ap.add_argument("symbol")
@@ -113,10 +121,24 @@ def main(argv=None):
         ap.add_argument("--deep", action="store_true", help="heavier Vibe-Trading run (2 years, 30 steps): slower and costlier")
         ap.add_argument("--fast", action="store_true", help="cheapest: Vibe-Trading 4 steps + one Argon committee call")
         ap.add_argument("--paper", action="store_true", help="build the Alpaca PAPER order from the latest verdict")
-        ap.add_argument("--with-tools", help="with --antigravity: also run these installed tools with GEMINI_API_KEY "
+        ap.add_argument("--with-tools", help="with --antigravity: also run these installed tools on their API providers "
                         "(comma list: vibe, committee, ta)")
+        ap.add_argument("--llm", action="append", default=[], metavar="TOOL=PROFILE:MODEL[,...]",
+                        help="for this run, the provider list of one tool (vibe, committee, ta, aihf), e.g. "
+                             "ta=openai:gpt-6-sol,gemini:gemini-4-neon; repeatable")
         ap.add_argument("--send", action="store_true", help="with --paper: send it (paper-api.alpaca.markets only)")
         args = ap.parse_args(argv)
+        from . import providers
+        try:
+            providers.clear_overrides()
+            for item in args.llm:
+                tool, sep, value = item.partition("=")
+                if not sep:
+                    raise providers.ConfigError(f"--llm {item}: use TOOL=PROFILE:MODEL, e.g. ta=openai:gpt-6-sol")
+                providers.set_override(tool.strip(), value)
+            providers.validate()
+        except providers.ConfigError as e:
+            ap.error(f"provider settings: {e}")
         if args.paper and args.send and args.dry_run:
             ap.error("--dry-run cannot be combined with --paper --send")
         if args.antigravity:
@@ -209,6 +231,12 @@ def main(argv=None):
             return 0
         for role, m in ((r, model_for(r)) for r in ROLES):
             print(f"{m:20s} ${PRICES[m][0]}/{PRICES[m][1]} per 1M  {JOBS[role]}")
+        from . import providers
+        try:
+            for line in providers.describe()[-5:]:
+                print(line)
+        except providers.ConfigError as e:
+            print(f"provider settings: {e}")
         return 0
     from .audit import audit, audit_antigravity, audit_md
     if args.antigravity:

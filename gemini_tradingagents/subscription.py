@@ -204,6 +204,7 @@ def _judge(agent, symbol, metrics, research_stages, mandate, bt, ran_backtest):
 
 def run(symbol, out_dir, stamp, capital=10_000, dry_run=False, only=None, *, fast=False, deep=False, tools=()):
     symbol = symbol.upper()
+    stages.providers.reset_run()  # every report starts with all providers available
     todo = only if only is not None else {"brain", "vibe", "committee"} | ({"aihf"} if stages.has_aihf_data() else set())
     agent = antigravity.Antigravity(dry_run)
     if dry_run:

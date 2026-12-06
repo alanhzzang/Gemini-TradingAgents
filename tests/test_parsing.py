@@ -20,7 +20,8 @@ def test_committee_reads_swarm_run_json(tmp_path, monkeypatch):
     run = home / "swarm" / "runs" / "swarm-1"
     (run / "tasks").mkdir(parents=True)
     monkeypatch.setenv("VIBE_TRADING_HOME", str(home))
-    monkeypatch.setattr(stages, "_run", lambda name, cmd, env, dry_run, cwd=None: (
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(stages, "_run", lambda name, cmd, env, dry_run, cwd=None, tool=None: (
         run.joinpath("run.json").write_text(json.dumps({"status": "completed", "final_report": "PM: buy small",
             "tasks": [{"agent_id": "bull_advocate", "summary": "bull case"}, {"agent_id": "bear_advocate", "summary": "bear case"}]}), encoding="utf-8"),
         {"stage": name, "status": "ok", "command": "x", "output": "", "stderr": ""})[1])
@@ -33,8 +34,9 @@ def test_committee_429_is_reported(tmp_path, monkeypatch):
     run = home / "swarm" / "runs" / "swarm-2"
     (run / "tasks").mkdir(parents=True)
     monkeypatch.setenv("VIBE_TRADING_HOME", str(home))
+    monkeypatch.setenv("GEMINI_API_KEY", "test-key")
 
-    def fake_run(name, cmd, env, dry_run, cwd=None):
+    def fake_run(name, cmd, env, dry_run, cwd=None, tool=None):
         run.joinpath("run.json").write_text(json.dumps({"status": "failed", "final_report": None, "tasks": []}), encoding="utf-8")
         run.joinpath("tasks", "t.json").write_text(json.dumps({"error": "OpenAIRateLimitError: Error code: 429"}), encoding="utf-8")
         return {"stage": name, "status": "exit 1", "command": "x", "output": "", "stderr": ""}

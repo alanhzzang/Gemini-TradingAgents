@@ -8,12 +8,13 @@
 import json
 import os
 import platform
+import shlex
 import shutil
 import subprocess
 from datetime import date, timedelta
 from pathlib import Path
 
-from .roles import model_for
+from . import providers
 
 ROOT = Path(__file__).resolve().parent.parent
 TIMEOUT = int(os.environ.get("GD_STAGE_TIMEOUT", "900"))
@@ -33,16 +34,15 @@ def wsl_ready():
     return p.returncode == 0 and any(line.strip() for line in txt.splitlines())
 
 
-def _key():
-    return os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or ""
-
-
-def _run(name, cmd, env_extra, dry_run, cwd=None):
+def _run(name, cmd, env_extra, dry_run, cwd=None, tool=None):
+    """Run one tool. With `tool`, the process gets a clean environment: no provider key or unrelated credential
+    except the ones in env_extra (see providers.clean_env)."""
     shown = " ".join(f'"{c}"' if " " in c else c for c in cmd)
     if dry_run:
         return {"stage": name, "status": "dry-run", "command": shown, "output": "", "stderr": ""}
     from .certs import env as ca_env
-    env = {**os.environ, **ca_env(), **env_extra}
+    base = providers.clean_env(tool) if tool else dict(os.environ)
+    env = {**base, **ca_env(), **env_extra}
     try:
         p = subprocess.run(cmd, env=env, cwd=cwd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=TIMEOUT)
     except FileNotFoundError:
@@ -51,10 +51,11 @@ def _run(name, cmd, env_extra, dry_run, cwd=None):
         return {"stage": name, "status": f"timed out after {TIMEOUT}s", "command": shown, "output": "", "stderr": ""}
     status = "ok" if p.returncode == 0 else f"exit {p.returncode}"
     err = p.stderr[-3000:]
-    if "429" in (p.stdout + p.stderr):
+    # a 429 in a successful report can be a price; count it only in errors or a failed run
+    if "429" in p.stderr or (p.returncode != 0 and "429" in p.stdout):
         status = "quota (429)"
-        err = (f"{env_extra.get('LANGCHAIN_MODEL_NAME', 'this model')}: Google returned 429 (free-tier quota or no billing). "
-               "Enable billing in AI Studio for full runs.\n") + err
+        err = (f"{env_extra.get('LANGCHAIN_MODEL_NAME', 'this model')}: the provider returned 429 (quota, rate limit "
+               "or billing).\n") + err
     return {"stage": name, "status": status, "command": shown, "output": p.stdout[-KEEP:], "stderr": err}
 
 
@@ -96,7 +97,7 @@ def _vibe_trace_answer(run_id):
         return ""
     try:
         p = subprocess.run([str(py), "-c", TRACE_READER, run_id], capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=60, env={**os.environ, "VIBE_TRADING_HOME": str(vibe_home())})
+                           errors="replace", timeout=60, env={**providers.clean_env("vibe"), "VIBE_TRADING_HOME": str(vibe_home())})
         return json.loads(p.stdout.strip().splitlines()[-1]) if p.returncode == 0 and p.stdout.strip() else ""
     except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError, IndexError):
         return ""
@@ -146,34 +147,50 @@ def vibe_usage(since):
     return tot
 
 
+def _vibe_failure(r):
+    """vibe-trading --json reports a failed run in its JSON line, sometimes with exit code 0."""
+    for line in reversed((r.get("output") or "").strip().splitlines()):
+        try:
+            j = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(j, dict) and str(j.get("status", "")).lower() in ("failed", "error"):
+            reason = str(j.get("reason") or j.get("error") or "")[:600]
+            r["status"] = "quota (429)" if providers.used_up({"status": "failed", "stderr": reason}) else "failed"
+            r["stderr"] = (reason + "\n" + (r.get("stderr") or "")).strip()
+        return
+
+
 def vibe_trading(sym, dry_run=False, deep=False, plan="(no plan: test a 20/50 SMA crossover)", iters=None):
-    import time
-    since = time.time() - 1
     iters = str(iters or os.environ.get("GD_VIBE_MAX_ITER", "30" if deep else "10"))
     prompt = (VIBE_PROMPT if deep else VIBE_PROMPT_FAST).format(sym=sym, plan=plan)
     cmd = [vibe_exe(), "--no-rich", "-p", prompt, "--max-iter", iters, "--json"]
-    env = {"LANGCHAIN_PROVIDER": "gemini", "LANGCHAIN_MODEL_NAME": model_for("collector"), "GEMINI_API_KEY": _key(),
-           "VIBE_TRADING_HOME": str(vibe_home())}
-    r = _run("Vibe-Trading", cmd, env, dry_run)
-    r["model"] = model_for("collector")
-    if not dry_run:
-        r["output"] = (_vibe_answer(r["output"], since) or r["output"])[-KEEP:]
-        r["usage"] = vibe_usage(since)
-    return r
+
+    def attempt(spec):
+        import time
+        since = time.time() - 1
+        r = _run("Vibe-Trading", cmd, {**spec.env, "VIBE_TRADING_HOME": str(vibe_home())}, dry_run, tool="vibe")
+        if not dry_run:
+            _vibe_failure(r)
+            r["output"] = (_vibe_answer(r["output"], since) or r["output"])[-KEEP:]
+            r["usage"] = vibe_usage(since)
+        return r
+    return providers.run_with_fallback("vibe", "Vibe-Trading", attempt, dry_run)
 
 
 # 2. Argon -> Vibe-Trading investment committee ---------------------------------------------------------
 def committee(sym, dry_run=False):
-    import time
-    since = time.time() - 1
     market = "crypto" if sym.upper().endswith(("USDT", "-USDT", "-USD")) else "US"
     cmd = [vibe_exe(), "--swarm-run", "investment_committee", json.dumps({"target": sym, "market": market})]
-    # bundled presets pin no model, so LANGCHAIN_MODEL_NAME decides what every committee agent runs on
-    env = {"LANGCHAIN_PROVIDER": "gemini", "LANGCHAIN_MODEL_NAME": model_for("analyst"), "GEMINI_API_KEY": _key(),
-           "VIBE_TRADING_HOME": str(vibe_home())}
-    r = _run("Investment committee (Vibe-Trading)", cmd, env, dry_run)
-    r["model"] = model_for("analyst")
-    if not dry_run:
+    label = "Investment committee (Vibe-Trading)"
+
+    def attempt(spec):
+        import time
+        since = time.time() - 1
+        # bundled presets pin no model, so LANGCHAIN_MODEL_NAME decides what every committee agent runs on
+        r = _run(label, cmd, {**spec.env, "VIBE_TRADING_HOME": str(vibe_home())}, dry_run, tool="committee")
+        if dry_run:
+            return r
         runs = sorted((vibe_home() / "swarm" / "runs").glob("*/run.json"), key=lambda p: p.stat().st_mtime)
         if runs and runs[-1].stat().st_mtime >= since:
             run = json.loads(runs[-1].read_text(encoding="utf-8"))
@@ -182,12 +199,14 @@ def committee(sym, dry_run=False):
                 r["output"] = (str(run.get("final_report") or "") + "\n\n" + "\n\n".join(summaries)).strip()[-KEEP:]
             if run.get("status") == "failed":
                 errs = [json.loads(t.read_text(encoding="utf-8")).get("error") or "" for t in (runs[-1].parent / "tasks").glob("*.json")]
-                msg = next((e for e in errs if "429" in e), next((e for e in errs if e), ""))
-                r["status"] = "quota (429)" if "429" in msg else "failed"
-                r["stderr"] = ((f"{model_for('analyst')}: Google returned 429 (free-tier quota or no billing). "
-                                "Enable billing in AI Studio for full runs.\n") if "429" in msg else "") + msg[:600]
+                msg = next((e for e in errs if providers.USED_UP.search(e)), next((e for e in errs if e), ""))
+                quota = providers.used_up({"status": "failed", "stderr": msg})
+                r["status"] = "quota (429)" if quota else "failed"
+                r["stderr"] = ((f"{spec.entry.profile}:{spec.entry.model}: the provider refused the request (quota, "
+                                "rate limit, billing or key).\n") if quota else "") + msg[:600]
         r["usage"] = vibe_usage(since)
-    return r
+        return r
+    return providers.run_with_fallback("committee", label, attempt, dry_run)
 
 
 # optional: Argon -> ai-hedge-fund (needs paid market data) ----------------------------------------------
@@ -214,23 +233,41 @@ def has_aihf_data():
     return bool(os.environ.get("FINANCIAL_DATASETS_API_KEY") or os.environ.get("X402_WALLET_PRIVATE_KEY"))
 
 
+def aihf_registry():
+    """ai-hedge-fund's installed model list as {model id: provider}, or None if it cannot be found."""
+    found = sorted((ROOT / ".tools" / "aihf").glob("**/hedge_fund/llm/api_models.json"))
+    if not found:
+        return None
+    try:
+        return {m["model_name"]: m["provider"] for m in json.loads(found[0].read_text(encoding="utf-8"))}
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def ai_hedge_fund(sym, out_dir, dry_run=False):
-    model = model_for("analyst")
     if not (os.environ.get("FINANCIAL_DATASETS_API_KEY") or os.environ.get("X402_WALLET_PRIVATE_KEY")) and not dry_run:
-        return {"stage": "ai-hedge-fund", "status": "skipped", "model": model, "command": "",
+        return {"stage": "ai-hedge-fund", "status": "skipped", "model": providers.chain("aihf")[0].label, "command": "",
                 "output": "", "stderr": "needs FINANCIAL_DATASETS_API_KEY (financialdatasets.ai) or an x402 wallet; see README"}
     out = Path(out_dir) / f"aihf-{sym}.json"
     end = date.today()
-    cmd = [aihf_exe(), "--model", model, "backtest", str(MANDATE), "--universe", sym,
-           "--start", (end - timedelta(days=365)).isoformat(), "--end", end.isoformat(), "--out", str(out)]
-    r = _run("ai-hedge-fund", cmd, {"GOOGLE_API_KEY": _key()}, dry_run)
-    r["model"] = model
-    if out.exists():
-        try:
-            r["output"] = json.dumps(json.loads(out.read_text(encoding="utf-8")), indent=1)[:KEEP]
-        except json.JSONDecodeError:
-            pass
-    return r
+    registry = None if dry_run else aihf_registry()
+
+    def attempt(spec):
+        # aihf sends a model id it does not list to Anthropic, so an unlisted model must not run
+        if registry is not None and registry.get(spec.model_arg) != spec.provider:
+            return {"stage": "ai-hedge-fund", "status": "not configured", "command": "", "output": "",
+                    "stderr": f"{spec.model_arg} is not in ai-hedge-fund's model list as a {spec.provider} model; run "
+                              ".tools/aihf/bin/python tools/patch_aihf_models.py"}
+        cmd = [aihf_exe(), "--model", spec.model_arg, "backtest", str(MANDATE), "--universe", sym,
+               "--start", (end - timedelta(days=365)).isoformat(), "--end", end.isoformat(), "--out", str(out)]
+        r = _run("ai-hedge-fund", cmd, spec.env, dry_run, tool="aihf")
+        if out.exists():
+            try:
+                r["output"] = json.dumps(json.loads(out.read_text(encoding="utf-8")), indent=1)[:KEEP]
+            except json.JSONDecodeError:
+                pass
+        return r
+    return providers.run_with_fallback("aihf", "ai-hedge-fund", attempt, dry_run)
 
 
 # 3. Neon -> TradingAgents ------------------------------------------------------------------------------
@@ -250,27 +287,29 @@ def trading_agents(sym, pack="", dry_run=False):
 
 
 def trading_agents_raw(q, dry_run=False):
-    model = model_for("strategist")
     reasoning = os.environ.get("GD_NEON_REASONING", "high")
-    args = ["-p", q, "--model", f"google/{model}", "--reasoning", reasoning, "--limit", "question.time=20m"]
-    env = {"GEMINI_API_KEY": _key()}
-    if os.environ.get("TAURIC_API_KEY"):
-        env["TAURIC_API_KEY"] = os.environ["TAURIC_API_KEY"]
     exe = shutil.which("tradingagents")
-    if exe or platform.system() != "Windows":
-        cmd = [exe or "tradingagents", *args]
-    elif not wsl_ready():
-        return {"stage": "TradingAgents", "status": "not available", "model": model, "command": "",
-                "output": "", "stderr": "Windows without a WSL Linux distribution: run 'wsl --install' once as administrator"}
-    else:
-        # TradingAgents ships Linux/macOS builds only: on Windows it runs inside WSL. WSLENV passes the keys
-        # through the environment, so they never appear on a command line.
-        env["WSL_UTF8"] = "1"
-        env["WSLENV"] = ":".join(k + "/u" for k in env if k != "WSL_UTF8")
-        env["GD_TA_Q"] = q
-        env["WSLENV"] += ":GD_TA_Q/u"
-        cmd = ["wsl", "-e", "bash", "-lc",
-               f'~/.local/bin/tradingagents -p "$GD_TA_Q" --model google/{model} --reasoning {reasoning} --limit question.time=20m']
-    r = _run("TradingAgents", cmd, env, dry_run)
-    r["model"] = model
-    return r
+    if not exe and platform.system() == "Windows" and not wsl_ready():
+        return {"stage": "TradingAgents", "status": "not available", "model": providers.chain("ta")[0].label,
+                "command": "", "output": "",
+                "stderr": "Windows without a WSL Linux distribution: run 'wsl --install' once as administrator"}
+
+    def attempt(spec):
+        env = dict(spec.env)
+        if os.environ.get("TAURIC_API_KEY"):
+            env["TAURIC_API_KEY"] = os.environ["TAURIC_API_KEY"]
+        if exe or platform.system() != "Windows":
+            cmd = [exe or "tradingagents", "-p", q, "--model", spec.model_arg, "--reasoning", reasoning,
+                   "--limit", "question.time=20m"]
+        else:
+            # TradingAgents ships Linux/macOS builds only: on Windows it runs inside WSL. WSLENV passes the keys
+            # through the environment, so they never appear on a command line.
+            env["WSL_UTF8"] = "1"
+            env["WSLENV"] = ":".join(k + "/u" for k in env if k != "WSL_UTF8")
+            env["GD_TA_Q"] = q
+            env["WSLENV"] += ":GD_TA_Q/u"
+            cmd = ["wsl", "-e", "bash", "-lc",
+                   f'~/.local/bin/tradingagents -p "$GD_TA_Q" --model {shlex.quote(spec.model_arg)} '
+                   f'--reasoning {shlex.quote(reasoning)} --limit question.time=20m']
+        return _run("TradingAgents", cmd, env, dry_run, tool="ta")
+    return providers.run_with_fallback("ta", "TradingAgents", attempt, dry_run)
