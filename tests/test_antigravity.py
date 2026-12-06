@@ -288,3 +288,60 @@ def test_with_tools_requires_antigravity(monkeypatch, tmp_path, setup, capsys):
     with pytest.raises(SystemExit):
         cli.main(["AAPL", "--with-tools", "vibe", "--dry-run", "--out", str(tmp_path)])
     assert "only applies to --antigravity" in capsys.readouterr().err
+
+
+def test_with_tools_committee_replaces_antigravity_committee(monkeypatch, tmp_path, setup):
+    from gemini_tradingagents import cli as cli_module, stages
+    monkeypatch.setattr(cli_module.shutil, "which", lambda name: "/local/bin/" + str(name).split("/")[-1])
+    monkeypatch.setattr(stages, "committee", lambda sym, dry_run=False: {
+        "stage": "Investment committee (Vibe-Trading)", "status": "ok", "model": "stepfun:step-5",
+        "command": "vibe-trading", "stderr": "",
+        "output": "BEAR: Margin compression and slowing demand could reverse the trend quickly.\nPM DECISION: short",
+    })
+    agy_calls = []
+
+    def agy(cmd, **kwargs):
+        prompt, schema, streaming = _handle_invocation(cmd, kwargs)
+        agy_calls.append(set(schema["properties"]))
+        assert "bull_case" not in schema["properties"]  # Antigravity committee must not run when tool committee succeeds
+        if "strategies" in schema["properties"]:
+            answer = {"direction": "long", "thesis": "T", "invalidation": "I", "strategies": [{"name": "long"}]}
+        else:
+            assert "Investment committee (Vibe-Trading) (API key)" in prompt and "PM DECISION: short" in prompt
+            answer = {"verdict": "GO", "decision": "long", "entry": 100, "stop": 70, "target": 170,
+                      "reasons": ["Fixture"], "p_win": 0.65, "thesis": "Fixture", "edge": "Fixture",
+                      "other_side": "Fixture", "invalidation": "Fixture", "unpaid_risks": []}
+        return _response(cmd, answer, streaming)
+
+    monkeypatch.setattr(antigravity.subprocess, "run", agy)
+    assert cli.main(["AAPL", "--antigravity", "--only", "brain,committee", "--with-tools", "committee",
+                     "--out", str(tmp_path)]) == 0
+    assert len(agy_calls) == 2  # research plan + final judge only
+    report = next(p for p in tmp_path.glob("*.md") if "-datapack" not in p.name).read_text(encoding="utf-8")
+    assert "the committee says short, the judge wants long" in report
+
+
+def test_with_tools_committee_falls_back_to_antigravity_on_failure(monkeypatch, tmp_path, setup):
+    from gemini_tradingagents import cli as cli_module, stages
+    monkeypatch.setattr(cli_module.shutil, "which", lambda name: "/local/bin/" + str(name).split("/")[-1])
+    monkeypatch.setattr(stages, "committee", lambda sym, dry_run=False: {
+        "stage": "Investment committee (Vibe-Trading)", "status": "quota (429)", "model": "stepfun:step-5",
+        "command": "vibe-trading", "output": "", "stderr": "429 quota exceeded",
+    })
+    ran_agy_committee = []
+
+    def agy(cmd, **kwargs):
+        _, schema, streaming = _handle_invocation(cmd, kwargs)
+        if "bull_case" in schema["properties"]:
+            ran_agy_committee.append(True)
+            answer = {"direction": "long", "bull_case": "Bull", "risk": "Risk", "rationale": "Fallback",
+                      "bear_case": "Slowing enterprise demand and higher financing costs could compress margins significantly."}
+        else:
+            answer = {"verdict": "NO-GO", "decision": "no trade", "reasons": ["Fixture"], "p_win": None,
+                      "thesis": "", "edge": "", "other_side": "", "invalidation": "", "unpaid_risks": []}
+        return _response(cmd, answer, streaming)
+
+    monkeypatch.setattr(antigravity.subprocess, "run", agy)
+    assert cli.main(["AAPL", "--antigravity", "--fast", "--only", "committee", "--with-tools", "committee",
+                     "--out", str(tmp_path)]) == 0
+    assert ran_agy_committee == [True]

@@ -224,15 +224,18 @@ def run(symbol, out_dir, stamp, capital=10_000, dry_run=False, only=None, *, fas
     evidence = f"ASSET {symbol}\n{metrics_txt}\n{json.dumps(snapshot, ensure_ascii=False)}"
     research_stages = [{"stage": "Market evidence", "model": "Python", "command": "",
                         "status": "dry run" if dry_run else "collected", "output": evidence}]
+    tool_set = set(tools)
+    use_tool_committee = "committee" in tool_set
     with ThreadPoolExecutor(max_workers=3) as pool:
         plan_job = pool.submit(_research_plan, agent, evidence) if "brain" in todo else None
-        committee_job = pool.submit(_committee, agent, evidence, fast) if "committee" in todo else None
+        committee_job = (pool.submit(_committee, agent, evidence, fast)
+                         if "committee" in todo and not use_tool_committee else None)
         plan = DEFAULT_PLAN
         if plan_job:
             plan, stage = plan_job.result()
             research_stages.append(stage)
-        tools_job = (pool.submit(_api_tools, set(tools), symbol, evidence, brain.plan_text(plan), dry_run, fast, deep)
-                     if tools else None)
+        tools_job = (pool.submit(_api_tools, tool_set, symbol, evidence, brain.plan_text(plan), dry_run, fast, deep)
+                     if tool_set else None)
         bt = {"status": "not run"}
         if "vibe" in todo:
             if dry_run:
@@ -248,8 +251,12 @@ def run(symbol, out_dir, stamp, capital=10_000, dry_run=False, only=None, *, fas
             research_stages.append(bt_stage)
         if committee_job:
             research_stages.extend(committee_job.result())
-        if tools_job:
-            research_stages.extend(tools_job.result())
+        tool_stages = tools_job.result() if tools_job else []
+        research_stages.extend(tool_stages)
+    if use_tool_committee and "committee" in todo and not dry_run:
+        tool_committee = next((s for s in tool_stages if "ommittee" in s["stage"]), None)
+        if not (tool_committee and tool_committee.get("status") == "ok" and tool_committee.get("output")):
+            research_stages.extend(_committee(agent, evidence, fast))
 
     if "aihf" in todo:
         research_stages.append(_investor_review(agent, evidence, bars, snapshot, out_dir, symbol))

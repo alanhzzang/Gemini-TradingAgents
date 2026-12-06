@@ -147,10 +147,10 @@ Who pays for what with `--antigravity --with-tools vibe,committee,ta`:
 | Stage | Runs on | Billed to |
 |---|---|---|
 | Thesis and test plan (`brain`) | Antigravity session | subscription |
-| Bull, bear and risk analysts, portfolio manager (`committee`) | separate Antigravity sessions | subscription |
+| Bull, bear and risk analysts, portfolio manager (`committee`) | separate Antigravity sessions (skipped when `--with-tools` includes `committee`, used as fallback if the tool fails) | subscription |
 | Python backtest (`vibe`) | Python: SMA, momentum or breakout rules vs buy-and-hold, fitted on prior bars with an embargo, Monte Carlo bootstrap | free |
 | `--with-tools vibe` | Vibe-Trading agent backtest of the plan | its provider's key |
-| `--with-tools committee` | Vibe-Trading `investment_committee` swarm | its provider's key |
+| `--with-tools committee` | Vibe-Trading `investment_committee` swarm (replaces the Antigravity committee) | its provider's key |
 | `--with-tools ta` | TradingAgents research on the market evidence | its provider's key |
 | Investor review (`aihf`) | Antigravity session plus a Python replay on dated SEC EPS | subscription |
 | Final judge | separate Antigravity session | subscription |
